@@ -50,7 +50,12 @@ vi.mock('./lib/db', () => {
     },
   }
 })
-import { clearImages, putImage } from './lib/db'
+import { clearImages, clearTasks, getAllImageIds, getAllTasks, putImage } from './lib/db'
+import { cleanOutput, selectOutputVersion } from './artifactCleaner'
+import { cleanImageSource } from './utils/artifact-cleaner/artifact-cleaner-client.js'
+import { getDisplayOutputs } from './lib/taskImages'
+import { initStore, removeTask, removeMultipleTasks } from './store'
+vi.mock('./utils/artifact-cleaner/artifact-cleaner-client.js', () => ({ cleanImageSource: vi.fn() }))
 import { editOutputs, getPersistedState, getTaskApiProfile, markInterruptedOpenAIRunningTasks, reuseConfig, submitTask, useStore } from './store'
 
 const imageA = { id: 'image-a', dataUrl: 'data:image/png;base64,a' }
@@ -73,6 +78,79 @@ function task(overrides: Partial<TaskRecord> = {}): TaskRecord {
     ...overrides,
   }
 }
+
+describe('local artifact cleanup', () => {
+  const original = task({ outputImages: [imageA.id, imageB.id] })
+  const result = { dataUrl: 'data:image/png;base64,clean', blob: new Blob(), width: 10, height: 20, summary: {}, elapsedMs: 10 }
+  const clean = vi.mocked(cleanImageSource)
+
+  beforeEach(async () => {
+    await clearImages()
+    await clearTasks()
+    await putImage(imageA)
+    await putImage(imageB)
+    clean.mockReset().mockResolvedValue(result)
+    useStore.setState({ tasks: [original], inputImages: [], showToast: vi.fn() })
+  })
+
+  it('keeps both versions across reload, edits the selected image and always reprocesses the original', async () => {
+    await cleanOutput(original.id, imageA.id)
+    expect(clean).toHaveBeenCalledWith(imageA.dataUrl, expect.objectContaining({ method: 'edge', level: 'standard' }))
+    const [saved] = await getAllTasks()
+    const [cleaned, other] = getDisplayOutputs(saved)
+    expect(other).toBe(imageB.id)
+    expect(cleaned).not.toBe(imageA.id)
+    expect(saved.outputImages).toEqual([imageA.id, imageB.id])
+    selectOutputVersion(original.id, imageA.id, true)
+    vi.stubGlobal('window', { requestIdleCallback: vi.fn() })
+    try {
+      await initStore()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(getDisplayOutputs(useStore.getState().tasks[0])).toEqual(original.outputImages)
+    expect(await getAllImageIds()).toContain(cleaned)
+    selectOutputVersion(original.id, imageA.id, false)
+    await editOutputs(useStore.getState().tasks[0])
+    expect(useStore.getState().inputImages.map(i => i.id)).toEqual([cleaned, imageB.id])
+    await cleanOutput(original.id, imageA.id, { method: 'vertical', level: 'strong' })
+    expect(clean).toHaveBeenLastCalledWith(imageA.dataUrl, expect.objectContaining({ method: 'vertical', level: 'strong' }))
+    await removeTask(original)
+    expect((await getAllImageIds()).sort()).toEqual([imageB.id, cleaned].sort())
+  })
+
+  it('reclaims replaced versions and removes both images on batch delete', async () => {
+    await cleanOutput(original.id, imageA.id)
+    const [old] = getDisplayOutputs(useStore.getState().tasks[0])
+    await cleanOutput(original.id, imageA.id, { method: 'horizontal', level: 'gentle' })
+    expect(await getAllImageIds()).not.toContain(old)
+    await removeMultipleTasks([original.id])
+    expect(await getAllImageIds()).toEqual([])
+  })
+
+  it('keeps the task intact on failure and permits a retry', async () => {
+    clean.mockRejectedValueOnce(new Error('图片像素过大'))
+    await cleanOutput(original.id, imageA.id)
+    expect(useStore.getState().tasks[0]).toEqual(original)
+    expect(useStore.getState().showToast).toHaveBeenCalledWith(expect.stringContaining('保留原图'), 'error')
+    await cleanOutput(original.id, imageA.id)
+    expect(getDisplayOutputs(useStore.getState().tasks[0])[0]).not.toBe(imageA.id)
+  })
+
+  it('ignores duplicate clicks and late completion after deletion', async () => {
+    let finish!: (value: typeof result) => void
+    clean.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const job = cleanOutput(original.id, imageA.id)
+    await vi.waitFor(() => expect(clean).toHaveBeenCalledOnce())
+    await cleanOutput(original.id, imageA.id)
+    await removeTask(original)
+    finish(result)
+    await job
+    expect(clean).toHaveBeenCalledOnce()
+    expect(await getAllTasks()).toEqual([])
+    expect(await getAllImageIds()).toEqual([])
+  })
+})
 
 describe('mask draft lifecycle in store actions', () => {
   beforeEach(() => {

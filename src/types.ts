@@ -135,6 +135,11 @@ export interface MaskDraft {
 
 export type TaskStatus = 'running' | 'done' | 'error'
 
+export interface ArtifactSettings {
+  method: 'edge' | 'vertical' | 'horizontal'
+  level: 'gentle' | 'standard' | 'strong'
+}
+
 export interface TaskRecord {
   id: string
   prompt: string
@@ -169,6 +174,8 @@ export interface TaskRecord {
   maskImageId?: string | null
   /** 输出图片的 image store id 列表 */
   outputImages: string[]
+  /** 每张原始输出的最新去伪影版本。原图 ID 保留在 outputImages 中。 */
+  cleanedOutputs?: Record<string, ArtifactSettings & { imageId: string; showOriginal?: boolean }>
   /** API 返回的原始图片 HTTP URL（非 base64 时记录） */
   rawImageUrls?: string[]
   /** 发生解析错误时的原始响应 JSON */

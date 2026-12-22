@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from 'react'
 import type { TaskRecord } from '../types'
 import { useStore, ensureImageThumbnailCached, subscribeImageThumbnail, updateTaskInStore, retryTask } from '../store'
 import { formatImageRatio } from '../lib/size'
+import { getDisplayOutputs } from '../lib/taskImages'
 import { getParamDisplay, ActualValueBadge } from '../lib/paramDisplay'
 import { DEFAULT_IMAGES_MODEL, DEFAULT_FAL_MODEL } from '../lib/apiProfiles'
 import { CodeIcon } from './icons'
@@ -135,6 +136,7 @@ export default function TaskCard({
     return () => clearInterval(id)
   }, [task.customRecoverable, task.falRecoverable, task.status])
 
+  const imageId = getDisplayOutputs(task)[0]
   // 加载缩略图
   useEffect(() => {
     setCoverRatio('')
@@ -142,7 +144,6 @@ export default function TaskCard({
     setThumbSrc('')
 
     let cancelled = false
-    const imageId = task.outputImages?.[0]
     let unsubscribe: (() => void) | undefined
 
     const applyThumbnail = (thumbnail: { dataUrl: string; width?: number; height?: number }) => {
@@ -168,7 +169,7 @@ export default function TaskCard({
       cancelled = true
       unsubscribe?.()
     }
-  }, [task.outputImages])
+  }, [imageId])
 
   const duration = (() => {
     let seconds: number
@@ -333,7 +334,7 @@ export default function TaskCard({
             <>
               <img
                 src={thumbSrc}
-                data-image-id={task.outputImages[0]}
+                data-image-id={imageId}
                 className="saveable-image w-full h-full object-cover"
                 loading="lazy"
                 alt=""

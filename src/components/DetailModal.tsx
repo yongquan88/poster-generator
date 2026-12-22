@@ -11,6 +11,8 @@ import { dismissAllTooltips } from '../lib/tooltipDismiss'
 import { CloseIcon, CodeIcon, CopyIcon, EditIcon, LinkIcon, TrashIcon } from './icons'
 
 import ViewportTooltip from './ViewportTooltip'
+import ArtifactControls from './ArtifactControls'
+import { getDisplayOutputs } from '../lib/taskImages'
 
 export default function DetailModal() {
   const tasks = useStore((s) => s.tasks)
@@ -105,7 +107,9 @@ export default function DetailModal() {
     }
   }, [task])
 
-  const currentOutputImageId = task?.outputImages?.[imageIndex] || ''
+  const originalId = task?.outputImages?.[imageIndex] || ''
+  const displayOutputs = task ? getDisplayOutputs(task) : []
+  const currentOutputImageId = displayOutputs[imageIndex] || ''
   const currentOutputPreviewSrc = currentOutputImageId ? outputPreviewSrcs[currentOutputImageId] || '' : ''
   const maskTargetId = task?.maskTargetImageId || null
   const maskTargetSrc = maskTargetId ? imageSrcs[maskTargetId] || '' : ''
@@ -180,8 +184,8 @@ export default function DetailModal() {
   const outputLen = task.outputImages?.length || 0
   const currentImageRatio = currentOutputImageId ? imageRatios[currentOutputImageId] : ''
   const currentImageSize = currentOutputImageId ? imageSizes[currentOutputImageId] : ''
-  const currentActualParams = currentOutputImageId ? task.actualParamsByImage?.[currentOutputImageId] : undefined
-  const currentRevisedPrompt = currentOutputImageId ? task.revisedPromptByImage?.[currentOutputImageId]?.trim() : ''
+  const currentActualParams = task.actualParamsByImage?.[originalId]
+  const currentRevisedPrompt = task.revisedPromptByImage?.[originalId]?.trim()
   const showRevisedPrompt = Boolean(currentRevisedPrompt && currentRevisedPrompt !== task.prompt.trim())
   const codexCliPromptKey = getCodexCliPromptKey(settings)
   const hasHandledPromptWarning = settings.codexCli || dismissedCodexCliPrompts.includes(codexCliPromptKey)
@@ -226,7 +230,7 @@ export default function DetailModal() {
   }
 
   const handleMaskEditCurrentOutput = () => {
-    const imgId = task.outputImages?.[imageIndex]
+    const imgId = currentOutputImageId
     if (!imgId) return
     setMaskEditorImageId(imgId)
     setDetailTaskId(null)
@@ -344,7 +348,7 @@ export default function DetailModal() {
                   setImageLabelLeft(Math.max(8, imageRect.left - panelRect.left))
                 }}
                 onClick={() =>
-                  setLightboxImageId(task.outputImages[imageIndex], task.outputImages)
+                  setLightboxImageId(currentOutputImageId, displayOutputs)
                 }
                 alt=""
               />
@@ -540,6 +544,9 @@ export default function DetailModal() {
           </button>
 
           <div data-selectable-text className="flex-1">
+            {task.status === 'done' && originalId && (
+              <ArtifactControls key={`${task.id}:${originalId}`} task={task} originalId={originalId} src={currentOutputPreviewSrc} />
+            )}
             <div className="flex items-center gap-1.5 mb-2">
               <h3 className="text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">
                 输入内容

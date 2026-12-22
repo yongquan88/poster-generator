@@ -10,6 +10,7 @@ import type {
   ExportData,
 } from './types'
 import { DEFAULT_PARAMS } from './types'
+import { getDisplayOutputs, getTaskImageIds } from './lib/taskImages'
 import { DEFAULT_SETTINGS, getActiveApiProfile, getCustomProviderDefinition, mergeImportedSettings, normalizeSettings, validateApiProfile } from './lib/apiProfiles'
 import { dismissAllTooltips } from './lib/tooltipDismiss'
 import { remapImageMentionsForOrder, replaceImageMentionsForApi } from './lib/promptImageMentions'
@@ -1053,11 +1054,7 @@ export async function initStore() {
   const persistedInputImages = useStore.getState().inputImages
   for (const img of persistedInputImages) referencedIds.add(img.id)
   for (const t of tasks) {
-    for (const id of t.inputImageIds || []) referencedIds.add(id)
-    if (t.maskImageId) referencedIds.add(t.maskImageId)
-    for (const id of t.outputImages || []) {
-      referencedIds.add(id)
-    }
+    for (const id of getTaskImageIds(t)) referencedIds.add(id)
   }
 
   // 只枚举 key 清理孤立图片，避免启动时把所有 4K 原图读进内存。
@@ -1405,7 +1402,7 @@ export function updateTaskInStore(taskId: string, patch: Partial<TaskRecord>) {
   setTasks(updated)
   maybeOpenSupportPrompt(tasks, updated, taskId)
   const task = updated.find((t) => t.id === taskId)
-  if (task) putTask(task)
+  if (task) return putTask(task)
 }
 
 /** 重试失败的任务：创建新任务并执行 */
@@ -1511,7 +1508,7 @@ export async function editOutputs(task: TaskRecord) {
   if (!task.outputImages?.length) return
 
   let added = 0
-  for (const imgId of task.outputImages) {
+  for (const imgId of getDisplayOutputs(task)) {
     if (inputImages.find((i) => i.id === imgId)) continue
     const dataUrl = await ensureImageCached(imgId)
     if (dataUrl) {
@@ -1522,9 +1519,23 @@ export async function editOutputs(task: TaskRecord) {
   showToast(`已添加 ${added} 张输出图到输入`, 'success')
 }
 
+export async function removeUnusedImages(ids: Iterable<string>) {
+  const { tasks, inputImages } = useStore.getState()
+  const stillUsed = new Set(inputImages.map(img => img.id))
+  for (const task of tasks) {
+    for (const id of getTaskImageIds(task)) stillUsed.add(id)
+  }
+  for (const id of ids) {
+    if (stillUsed.has(id)) continue
+    await deleteImage(id)
+    imageCache.delete(id)
+    thumbnailCache.delete(id)
+  }
+}
+
 /** 删除多条任务 */
 export async function removeMultipleTasks(taskIds: string[]) {
-  const { tasks, setTasks, inputImages, showToast, clearSelection, selectedTaskIds } = useStore.getState()
+  const { tasks, setTasks, showToast, selectedTaskIds } = useStore.getState()
   
   if (!taskIds.length) return
 
@@ -1535,9 +1546,7 @@ export async function removeMultipleTasks(taskIds: string[]) {
   const deletedImageIds = new Set<string>()
   for (const t of tasks) {
     if (toDelete.has(t.id)) {
-      for (const id of t.inputImageIds || []) deletedImageIds.add(id)
-      if (t.maskImageId) deletedImageIds.add(t.maskImageId)
-      for (const id of t.outputImages || []) deletedImageIds.add(id)
+      for (const id of getTaskImageIds(t)) deletedImageIds.add(id)
     }
   }
 
@@ -1546,23 +1555,7 @@ export async function removeMultipleTasks(taskIds: string[]) {
     await dbDeleteTask(id)
   }
 
-  // 找出其他任务仍引用的图片
-  const stillUsed = new Set<string>()
-  for (const t of remaining) {
-    for (const id of t.inputImageIds || []) stillUsed.add(id)
-    if (t.maskImageId) stillUsed.add(t.maskImageId)
-    for (const id of t.outputImages || []) stillUsed.add(id)
-  }
-  for (const img of inputImages) stillUsed.add(img.id)
-
-  // 删除孤立图片
-  for (const imgId of deletedImageIds) {
-    if (!stillUsed.has(imgId)) {
-      await deleteImage(imgId)
-      imageCache.delete(imgId)
-      thumbnailCache.delete(imgId)
-    }
-  }
+  await removeUnusedImages(deletedImageIds)
 
   // 如果删除的任务在选中列表中，则移除
   const newSelection = selectedTaskIds.filter(id => !toDelete.has(id))
@@ -1575,37 +1568,17 @@ export async function removeMultipleTasks(taskIds: string[]) {
 
 /** 删除单条任务 */
 export async function removeTask(task: TaskRecord) {
-  const { tasks, setTasks, inputImages, showToast } = useStore.getState()
+  const { tasks, setTasks, showToast } = useStore.getState()
 
   // 收集此任务关联的图片
-  const taskImageIds = new Set([
-    ...(task.inputImageIds || []),
-    ...(task.maskImageId ? [task.maskImageId] : []),
-    ...(task.outputImages || []),
-  ])
+  const taskImageIds = new Set(getTaskImageIds(tasks.find(t => t.id === task.id) ?? task))
 
   // 从列表移除
   const remaining = tasks.filter((t) => t.id !== task.id)
   setTasks(remaining)
   await dbDeleteTask(task.id)
 
-  // 找出其他任务仍引用的图片
-  const stillUsed = new Set<string>()
-  for (const t of remaining) {
-    for (const id of t.inputImageIds || []) stillUsed.add(id)
-    if (t.maskImageId) stillUsed.add(t.maskImageId)
-    for (const id of t.outputImages || []) stillUsed.add(id)
-  }
-  for (const img of inputImages) stillUsed.add(img.id)
-
-  // 删除孤立图片
-  for (const imgId of taskImageIds) {
-    if (!stillUsed.has(imgId)) {
-      await deleteImage(imgId)
-      imageCache.delete(imgId)
-      thumbnailCache.delete(imgId)
-    }
-  }
+  await removeUnusedImages(taskImageIds)
 
   showToast('记录已删除', 'success')
 }
@@ -1739,11 +1712,7 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
 
     if (options.exportTasks) {
       for (const task of tasks) {
-        for (const id of [
-          ...(task.inputImageIds || []),
-          ...(task.maskImageId ? [task.maskImageId] : []),
-          ...(task.outputImages || []),
-        ]) {
+        for (const id of getTaskImageIds(task)) {
           const prev = imageCreatedAtFallback.get(id)
           if (prev == null || task.createdAt < prev) {
             imageCreatedAtFallback.set(id, task.createdAt)
